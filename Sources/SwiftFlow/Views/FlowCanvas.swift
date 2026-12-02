@@ -28,6 +28,16 @@ public struct FlowCanvas<
         store.hoveredNodeID == node.id
     }
     private var hoverExclusionSource: CanvasHoverRegionSource?
+    private var acceptsPointerInput = true
+
+    /// Keep a mounted canvas drawable without handling mouse or trackpad input.
+    /// On macOS, restoring input reconciles hover at the current pointer location.
+    public func pointerInputEnabled(_ enabled: Bool) -> Self {
+        var copy = self
+        copy.acceptsPointerInput = enabled
+        return copy
+    }
+
     private var compositedRoots: Set<String> = []
     private var compositeContentVersion: UInt64?
     private var compositeContentVersionForMembers: ((String, [FlowNode<NodeData>]) -> UInt64)?
@@ -445,6 +455,7 @@ public struct FlowCanvas<
             canvasBody(in: geometry.size)
         }
         .environment(\.flowPerformanceScope, store.performanceScope)
+        .allowsHitTesting(acceptsPointerInput)
     }
 
     @ViewBuilder
@@ -615,11 +626,12 @@ public struct FlowCanvas<
             onMouseExited: {
                 store.setHoveredNode(nil, source: "canvas.mouseExited")
             },
-            registeredDropTypes: registeredDropTypes,
-            onDrop: dropHandler,
+            registeredDropTypes: acceptsPointerInput ? registeredDropTypes : [],
+            onDrop: acceptsPointerInput ? dropHandler : nil,
             onKeyDown: { keyCode in
                 handleKeyDown(keyCode)
-            }
+            },
+            acceptsPointerInput: acceptsPointerInput
         ) {
             canvasView
         }
@@ -664,6 +676,7 @@ public struct FlowCanvas<
             )
             CanvasHoverTrackingView(
                 exclusionSource: hoverExclusionSource,
+                acceptsPointerInput: acceptsPointerInput,
                 onHover: { location in
                     updateHover(at: location, source: "canvas.hoverTracking")
                 },
@@ -695,6 +708,7 @@ public struct FlowCanvas<
                 let timing = FlowPerformance.begin(scope: store.performanceScope)
                 defer { timing?.end("flow.viewport.input.pan") }
                 guard store.configuration.panEnabled else { return }
+                guard acceptsPointerInput else { return }
                 beginViewportInteraction()
                 store.pan(by: delta)
                 scheduleEndViewportInteraction()
@@ -705,6 +719,7 @@ public struct FlowCanvas<
             canvasView
         }
         .onContinuousHover { phase in
+            guard acceptsPointerInput else { return }
             switch phase {
             case .active(let location):
                 let canvasPoint = store.viewport.screenToCanvas(location)

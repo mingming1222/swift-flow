@@ -72,5 +72,29 @@ struct CanvasHoverRegionTests {
         #expect(store.hoveredNodeID == "node")
         #expect(cursorQueries == 3)
     }
+
+    @Test("An inactive canvas does not resolve hover or change the cursor")
+    func inactiveCanvasIgnoresPointerFeedback() {
+        let view = CanvasHoverTrackingNSView()
+        let store = FlowStore<String>()
+        store.addNode(FlowNode(id: "old", position: .zero, data: "Old"))
+        store.addNode(FlowNode(id: "next", position: .zero, data: "Next"))
+        store.setHoveredNode("old")
+        var cursorQueries = 0
+        view.onHover = { _ in store.setHoveredNode("next") }
+        view.onExit = { store.setHoveredNode(nil) }
+        view.cursorAt = { _ in cursorQueries += 1; return .arrow }
+        let point = CGPoint(x: 28, y: 38)
+
+        view.configurePointerInput(false, exclusionRegions: [])
+        view.updateHoverAndCursor(at: point)
+        #expect(store.hoveredNodeID == "old")
+        #expect(cursorQueries == 0)
+
+        view.configurePointerInput(true, exclusionRegions: [])
+        view.updateHoverAndCursor(at: point)
+        #expect(store.hoveredNodeID == "next")
+        #expect(cursorQueries == 1)
+    }
     #endif
 }

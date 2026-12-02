@@ -4,6 +4,7 @@ import SwiftUI
 
 struct CanvasHoverTrackingView: View {
     let exclusionSource: CanvasHoverRegionSource?
+    let acceptsPointerInput: Bool
     let onHover: @MainActor (CGPoint) -> Void
     let onExit: @MainActor () -> Void
     let cursorAt: @MainActor (CGPoint) -> NSCursor
@@ -13,6 +14,7 @@ struct CanvasHoverTrackingView: View {
     var body: some View {
         CanvasHoverTrackingSurface(
             exclusionRegions: exclusionSource?.regions ?? [],
+            acceptsPointerInput: acceptsPointerInput,
             onHover: onHover, onExit: onExit, cursorAt: cursorAt,
             onMagnify: onMagnify, shouldHandleViewportMagnify: shouldHandleViewportMagnify
         )
@@ -22,6 +24,7 @@ struct CanvasHoverTrackingView: View {
 private struct CanvasHoverTrackingSurface: NSViewRepresentable {
 
     let exclusionRegions: [CanvasHoverRegion]
+    let acceptsPointerInput: Bool
     let onHover: @MainActor (CGPoint) -> Void
     let onExit: @MainActor () -> Void
     let cursorAt: @MainActor (CGPoint) -> NSCursor
@@ -31,6 +34,7 @@ private struct CanvasHoverTrackingSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> CanvasHoverTrackingNSView {
         let view = CanvasHoverTrackingNSView()
         view.exclusionRegions = exclusionRegions
+        view.acceptsPointerInput = acceptsPointerInput
         view.onHover = onHover
         view.onExit = onExit
         view.cursorAt = cursorAt
@@ -45,21 +49,14 @@ private struct CanvasHoverTrackingSurface: NSViewRepresentable {
         nsView.cursorAt = cursorAt
         nsView.onMagnify = onMagnify
         nsView.shouldHandleViewportMagnify = shouldHandleViewportMagnify
-        if nsView.exclusionRegions != exclusionRegions {
-            nsView.exclusionRegions = exclusionRegions
-            // Geometry updates can cover a stationary pointer. Reconcile after
-            // SwiftUI finishes updating the native view, avoiding state writes
-            // during view evaluation.
-            DispatchQueue.main.async { [weak nsView] in
-                nsView?.refreshHoverAtCurrentLocation()
-            }
-        }
+        nsView.configurePointerInput(acceptsPointerInput, exclusionRegions: exclusionRegions)
     }
 }
 
 final class CanvasHoverTrackingNSView: NSView {
 
     var exclusionRegions: [CanvasHoverRegion] = []
+    var acceptsPointerInput = true
     private var isHoverExcluded = false
     var onHover: (@MainActor (CGPoint) -> Void)?
     var onExit: (@MainActor () -> Void)?
@@ -69,6 +66,21 @@ final class CanvasHoverTrackingNSView: NSView {
 
     private var trackingArea: NSTrackingArea?
     private var magnifyMonitor: Any?
+    private var hoverRefreshScheduled = false
+
+    func configurePointerInput(_ enabled: Bool, exclusionRegions: [CanvasHoverRegion]) {
+        let refresh = enabled && (!acceptsPointerInput || self.exclusionRegions != exclusionRegions)
+        acceptsPointerInput = enabled
+        self.exclusionRegions = exclusionRegions
+        guard refresh, !hoverRefreshScheduled else { return }
+        hoverRefreshScheduled = true
+        // Reconcile even without mouse movement, after SwiftUI updates the host.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.hoverRefreshScheduled = false
+            self.refreshHoverAtCurrentLocation()
+        }
+    }
 
     deinit {
         MainActor.assumeIsolated {
@@ -117,6 +129,7 @@ final class CanvasHoverTrackingNSView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard acceptsPointerInput else { return }
         guard !isMouseInsideBounds() else {
             return
         }
@@ -152,7 +165,7 @@ final class CanvasHoverTrackingNSView: NSView {
     }
 
     private func viewportMagnifyLocation(from event: NSEvent) -> CGPoint? {
-        guard event.window === window else {
+        guard acceptsPointerInput, event.window === window else {
             return nil
         }
         let location = flippedLocation(from: event)
@@ -172,6 +185,7 @@ final class CanvasHoverTrackingNSView: NSView {
 
     @MainActor
     func updateHoverAndCursor(at location: CGPoint) {
+        guard acceptsPointerInput else { return }
         if exclusionRegions.contains(where: { $0.contains(location) }) {
             onExit?()
             if !isHoverExcluded { NSCursor.arrow.set() }
@@ -185,9 +199,12 @@ final class CanvasHoverTrackingNSView: NSView {
 
     @MainActor
     func refreshHoverAtCurrentLocation() {
-        guard let window, window.isKeyWindow else { return }
+        guard acceptsPointerInput, let window, window.isKeyWindow else { return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        guard bounds.contains(point) else { return }
+        guard bounds.contains(point) else {
+            onExit?()
+            return
+        }
         updateHoverAndCursor(at: CGPoint(x: point.x, y: bounds.height - point.y))
     }
 

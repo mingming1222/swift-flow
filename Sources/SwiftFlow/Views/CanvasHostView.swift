@@ -21,6 +21,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
     var registeredDropTypes: [String] = []
     var onDrop: (@MainActor (CanvasDropEvent) -> Bool)? = nil
     var onKeyDown: (@MainActor (UInt16) -> Bool)? = nil
+    var acceptsPointerInput = true
     @ViewBuilder var content: Content
 
     func makeNSView(context: Context) -> CanvasNSHostView<Content> {
@@ -31,6 +32,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
         hostView.onMouseExited = onMouseExited
         hostView.onDrop = onDrop
         hostView.onKeyDown = onKeyDown
+        hostView.acceptsPointerInput = acceptsPointerInput
         hostView.updateRegisteredTypes(registeredDropTypes)
         let hosting = CanvasNSHostingView(rootView: content)
         hosting.eventSink = hostView
@@ -53,6 +55,7 @@ struct CanvasHostView<Content: View>: NSViewRepresentable {
         nsView.onMouseExited = onMouseExited
         nsView.onDrop = onDrop
         nsView.onKeyDown = onKeyDown
+        nsView.acceptsPointerInput = acceptsPointerInput
         nsView.updateRegisteredTypes(registeredDropTypes)
         nsView.hostingView?.rootView = content
     }
@@ -67,6 +70,7 @@ final class CanvasNSHostView<Content: View>: NSView {
     var hostingView: NSHostingView<Content>?
     var onDrop: (@MainActor (CanvasDropEvent) -> Bool)?
     var onKeyDown: (@MainActor (UInt16) -> Bool)?
+    var acceptsPointerInput = true
 
     private var currentDropTypes: [String] = []
     private var isScrollSequenceActive = false
@@ -123,6 +127,7 @@ final class CanvasNSHostView<Content: View>: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard acceptsPointerInput else { return }
         NSCursor.arrow.set()
         guard !isMouseInsideBounds() else {
             return
@@ -141,6 +146,7 @@ final class CanvasNSHostView<Content: View>: NSView {
     }
 
     func handleScrollWheel(_ event: NSEvent) {
+        guard acceptsPointerInput else { return }
         let dx: CGFloat
         let dy: CGFloat
         if event.hasPreciseScrollingDeltas {
@@ -159,6 +165,7 @@ final class CanvasNSHostView<Content: View>: NSView {
     }
 
     func handleMagnify(_ event: NSEvent) {
+        guard acceptsPointerInput else { return }
         let location = flippedLocation(from: event)
         MainActor.assumeIsolated {
             onMagnify?(event.magnification, location)
@@ -206,6 +213,7 @@ final class CanvasNSHostView<Content: View>: NSView {
     // MARK: - Coordinate Helpers
 
     private func updateCursor(for event: NSEvent) {
+        guard acceptsPointerInput else { return }
         let location = flippedLocation(from: event)
         MainActor.assumeIsolated {
             let cursor = cursorAt?(location) ?? .arrow
