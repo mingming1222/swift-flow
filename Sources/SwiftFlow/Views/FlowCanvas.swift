@@ -127,6 +127,26 @@ public struct FlowCanvas<
         return copy
     }
 
+    /// Disable automatic pointer hover when the embedding editor resolves its
+    /// own node hover. Cursor resolution, gestures and explicit Store hover
+    /// (including drag-and-drop feedback) remain available.
+    public func automaticNodeHover(_ enabled: Bool) -> Self {
+        var copy = self
+        copy.tracksAutomaticNodeHover = enabled
+        return copy
+    }
+
+    private var tracksAutomaticNodeHover = true
+
+    func updatePointerHover(at location: CGPoint?, source: String) {
+        guard tracksAutomaticNodeHover else { return }
+        let nodeID = location.flatMap { point in
+            hoverExclusionSource?.contains(point) == true
+                ? nil : store.hitTestNode(at: store.viewport.screenToCanvas(point))
+        }
+        store.setHoveredNode(nodeID, source: source)
+    }
+
     /// Versioned composites (atomicCompositedNodes) invoke this builder after
     /// viewport preparation. Returning nil keeps
     /// the standard member renderer; Store identities and interactions are unchanged.
@@ -624,7 +644,7 @@ public struct FlowCanvas<
                 cursor(at: location)
             },
             onMouseExited: {
-                store.setHoveredNode(nil, source: "canvas.mouseExited")
+                updatePointerHover(at: nil, source: "canvas.mouseExited")
             },
             registeredDropTypes: acceptsPointerInput ? registeredDropTypes : [],
             onDrop: acceptsPointerInput ? dropHandler : nil,
@@ -678,10 +698,10 @@ public struct FlowCanvas<
                 exclusionSource: hoverExclusionSource,
                 acceptsPointerInput: acceptsPointerInput,
                 onHover: { location in
-                    updateHover(at: location, source: "canvas.hoverTracking")
+                    updatePointerHover(at: location, source: "canvas.hoverTracking")
                 },
                 onExit: {
-                    store.setHoveredNode(nil, source: "canvas.hoverTracking.ended")
+                    updatePointerHover(at: nil, source: "canvas.hoverTracking.ended")
                 },
                 cursorAt: { location in
                     cursor(at: location)
@@ -722,12 +742,9 @@ public struct FlowCanvas<
             guard acceptsPointerInput else { return }
             switch phase {
             case .active(let location):
-                let canvasPoint = store.viewport.screenToCanvas(location)
-                let nodeID = hoverExclusionSource?.contains(location) == true
-                    ? nil : store.hitTestNode(at: canvasPoint)
-                store.setHoveredNode(nodeID, source: "canvas.hover.active")
+                updatePointerHover(at: location, source: "canvas.hover.active")
             case .ended:
-                store.setHoveredNode(nil, source: "canvas.hover.ended")
+                updatePointerHover(at: nil, source: "canvas.hover.ended")
             @unknown default:
                 break
             }
@@ -1440,16 +1457,6 @@ public struct FlowCanvas<
 
     private func formatCanvasScrollNumber(_ value: CGFloat) -> String {
         String(format: "%.1f", Double(value))
-    }
-
-    private func updateHover(at location: CGPoint, source: String) {
-        guard hoverExclusionSource?.contains(location) != true else {
-            store.setHoveredNode(nil, source: source)
-            return
-        }
-        let canvasPoint = store.viewport.screenToCanvas(location)
-        let nodeID = store.hitTestNode(at: canvasPoint)
-        store.setHoveredNode(nodeID, source: source)
     }
 
     // Both CanvasHostView and CanvasHoverTrackingView resolve cursors here.

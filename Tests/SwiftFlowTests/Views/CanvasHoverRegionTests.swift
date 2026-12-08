@@ -15,6 +15,32 @@ struct CanvasHoverRegionTests {
         #expect(!empty.contains(.zero))
     }
 
+    @Test("An embedding editor can own pointer hover without suppressing explicit hover")
+    func embeddingEditorOwnsPointerHover() {
+        let store = FlowStore<String>()
+        store.addNode(FlowNode(id: "first", position: .zero, size: CGSize(width: 60, height: 60), data: "First"))
+        store.addNode(FlowNode(id: "second", position: CGPoint(x: 100, y: 0),
+                               size: CGSize(width: 60, height: 60), data: "Second"))
+        let canvas = FlowCanvas(store: store)
+        let firstPoint = CGPoint(x: 30, y: 30)
+        let secondPoint = CGPoint(x: 130, y: 30)
+        canvas.updatePointerHover(at: firstPoint, source: "test")
+        #expect(store.hoveredNodeID == "first")
+        #expect(store.nodeLookup["first"]?.isHovered == true)
+        canvas.updatePointerHover(at: nil, source: "test")
+        #expect(store.hoveredNodeID == nil)
+
+        let custom = canvas.automaticNodeHover(false)
+        custom.updatePointerHover(at: firstPoint, source: "test")
+        #expect(store.hoveredNodeID == nil)
+        store.setHoveredNode("first")
+        custom.updatePointerHover(at: secondPoint, source: "test")
+        custom.updatePointerHover(at: nil, source: "test")
+        #expect(store.hoveredNodeID == "first")
+        #expect(store.nodeLookup["first"]?.isHovered == true)
+        #expect(store.nodeLookup["second"]?.isHovered == false)
+    }
+
     #if os(macOS)
     @Test("The host cursor resolver respects controls above nodes, including a transformed viewport")
     func hostCursorRespectsExclusions() {
