@@ -39,10 +39,9 @@ struct NodeCompositePlanTests {
         var preparedIDs: Set<String> = []
         var memberCalls = 0
         let composite = store.compositeNodePlan(roots: store.atomicCompositeRootIDs, atomic: true)
-        let viewport = FlowViewportRenderPlan(nodes: nodes,
-            backToFront: Array(store.nodeIndicesFrontToBack.reversed()), composite: composite,
-            viewport: store.viewport, canvasSize: CGSize(width: 300, height: 200),
-            preloadMargin: 100, retainedIDs: [], visualBounds: { .bounded($0.frame) })
+        let coverage = FlowViewportCoverage(store: store, composite: composite) { .bounded($0.frame) }
+        let viewport = FlowViewportRenderPlan(coverage: coverage, viewport: store.viewport,
+            canvasSize: CGSize(width: 300, height: 200), preloadMargin: 100, retainedIDs: [])
         #expect(viewport.preparedNodeIndices.isEmpty)
         #expect(viewport.preparedBatches.map(\.id) == ["visible"])
         for batch in viewport.preparedBatches {

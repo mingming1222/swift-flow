@@ -42,9 +42,9 @@ struct FlowPerformanceTests {
         store.zoom(by: 2, anchor: .zero)
         let composite = store.compositeNodePlan(roots: ["root"], atomic: true)
         _ = store.compositeNodePlan(roots: ["root"], atomic: true)
-        let plan = FlowViewportRenderPlan(nodes: nodes, backToFront: Array(nodes.indices),
-            composite: composite, viewport: .init(), canvasSize: .init(width: 400, height: 300),
-            preloadMargin: 0, retainedIDs: [], visualBounds: { .bounded($0.frame) }, performanceScope: 41)
+        let coverage = FlowViewportCoverage(store: store, composite: composite) { .bounded($0.frame) }
+        let plan = FlowViewportRenderPlan(coverage: coverage, viewport: .init(), canvasSize: .init(width: 400, height: 300),
+            preloadMargin: 0, retainedIDs: [], performanceScope: 41)
         #expect(output.durations("flow.viewport.pan.apply").count == 3)
         #expect(output.count("flow.viewport.pan.changed") == 1)
         #expect(output.count("flow.viewport.pan.disabled") == 1)

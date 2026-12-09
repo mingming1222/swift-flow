@@ -59,11 +59,14 @@ public struct FlowCanvas<
 
     /// Opt in only when the caller can provide conservative visual coverage.
     /// Unknown bounds and explicitly retained IDs are never dropped.
+    /// Change `coverageRevision` when external ink inputs change. Node changes
+    /// invalidate preparation automatically; nil uses uncached preparation.
     public func viewportCulling(preloadMargin: CGFloat = 100, retainedNodeIDs: Set<String> = [],
+                                coverageRevision: @escaping () -> UInt64? = { nil },
                                 visualBounds: @escaping (FlowNode<NodeData>) -> FlowVisualBounds) -> Self {
         var copy = self
         copy.viewportCullingConfiguration = .init(preloadMargin: preloadMargin,
-            retainedNodeIDs: retainedNodeIDs, visualBounds: visualBounds)
+            retainedNodeIDs: retainedNodeIDs, coverageRevision: coverageRevision, visualBounds: visualBounds)
         return copy
     }
 
@@ -469,6 +472,7 @@ public struct FlowCanvas<
     /// and trackpad magnify deliver discrete events with no end signal,
     /// so we drop interaction state after a short idle window.
     @State private var viewportInteractionResetTask: Task<Void, Never>?
+    @State private var viewportCoverage = FlowViewportCoverageCache<NodeData>()
 
     public var body: some View {
         GeometryReader { geometry in
@@ -485,14 +489,21 @@ public struct FlowCanvas<
             ? liveNodeInteractionCoordinator.liveNodeIDs.union(store.nodes.compactMap {
                 (knownLiveNodeCandidates?.contains($0.id) ?? true) && liveNodeInteractionPredicate($0, store) ? $0.id : nil
             }) : []
-        let compositePlan = store.compositeNodePlan(roots: NodeCompositePlan.rootsExcludingLiveNodes(
+        let compositeRoots = NodeCompositePlan.rootsExcludingLiveNodes(
             atomicCompositeGroups ? store.atomicCompositeRootIDs : compositedRoots, nodes: store.nodes, liveIDs: liveIDs
-        ), atomic: atomicCompositeGroups)
-        let viewportPlan = viewportCullingConfiguration.map { configuration in
-            FlowViewportRenderPlan(nodes: store.nodes, backToFront: Array(store.nodeIndicesFrontToBack.reversed()),
-                composite: compositePlan, viewport: store.viewport, canvasSize: size,
-                preloadMargin: configuration.preloadMargin, retainedIDs: configuration.retainedNodeIDs,
-                visualBounds: configuration.visualBounds, performanceScope: store.performanceScope)
+        )
+        let viewportPreparation = viewportCullingConfiguration.map { configuration in
+            viewportCoverage.prepare(store: store, roots: compositeRoots, atomic: atomicCompositeGroups,
+                                     revision: configuration.coverageRevision(), visualBounds: configuration.visualBounds)
+        }
+        let compositePlan = viewportPreparation?.composite
+            ?? store.compositeNodePlan(roots: compositeRoots, atomic: atomicCompositeGroups)
+        let viewportPlan = viewportCullingConfiguration.flatMap { configuration in
+            viewportPreparation.map {
+                FlowViewportRenderPlan(coverage: $0.coverage, viewport: store.viewport, canvasSize: size,
+                    preloadMargin: configuration.preloadMargin, retainedIDs: configuration.retainedNodeIDs,
+                    performanceScope: store.performanceScope)
+            }
         }
         let prepared = prepareNodeDrawing(viewportPlan: viewportPlan, compositePlan: compositePlan)
         let _ = preparedCompositeIDsObserver?(Set(prepared.batches.map(\.id)))
