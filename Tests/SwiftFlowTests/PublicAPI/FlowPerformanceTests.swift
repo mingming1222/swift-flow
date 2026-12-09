@@ -224,5 +224,75 @@ struct FlowPerformanceTests {
         #expect(output.count("flow.snapshot.provider.layout_ready") == 1)
         #expect(output.samples.allSatisfy { $0.scope == 44 })
     }
+
+    @Test func emptyCandidateScopeSkipsAndCanReopenAfterAnActualLiveSurfaceLeaves() async throws {
+        let output = PerformanceSamples()
+        FlowPerformance.configure { output.append($0) }
+        defer { FlowPerformance.configure(sink: nil) }
+        _ = NSApplication.shared
+        let store = FlowStore(nodes: [
+            FlowNode(id: "editable", position: .init(x: 20, y: 20), size: .init(width: 60, height: 40), data: "plain")
+        ])
+        store.performanceScope = 46
+        var directDraws = 0
+        var liveAppearances = 0
+        @ViewBuilder func nodeContent(_ node: FlowNode<String>, _: NodeRenderContext) -> some View {
+            if node.data == "live" {
+                LiveNode(node: node, mount: .persistent) {
+                    Color.red.onAppear { liveAppearances += 1 }
+                }
+            } else {
+                Color.blue
+            }
+        }
+        func canvas(candidates: Set<String>) -> some View {
+            FlowCanvas(store: store, nodeContent: nodeContent)
+                .liveNodeCandidates(candidates)
+                .liveNodeInteraction { _, _ in false }
+                .directNodeDrawing { node in
+                    { context in
+                        directDraws += 1
+                        context.fill(Path(CGRect(origin: .zero, size: node.size)), with: .color(.blue))
+                    }
+                }
+                .viewportCulling(visualBounds: { .bounded($0.frame) })
+                .frame(width: 160, height: 120)
+        }
+        let host = NSHostingView(rootView: canvas(candidates: []))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 160, height: 120),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        func renderUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<30 {
+                host.layoutSubtreeIfNeeded()
+                host.displayIfNeeded()
+                if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                }
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            try #require(condition(), "Expected drawing ownership to settle")
+        }
+        try await renderUntil { directDraws > 0 && output.count("flow.render.live_overlay.skipped") > 0 }
+        let firstDraws = directDraws
+        store.updateNode("editable") { $0.data = "live" }
+        host.rootView = canvas(candidates: ["editable"])
+        try await renderUntil { liveAppearances > 0 && output.count("flow.render.live_nodes") > 0 }
+        #expect(directDraws == firstDraws)
+
+        store.updateNode("editable") { $0.data = "plain" }
+        store.clearNodeSnapshot(for: "editable")
+        host.rootView = canvas(candidates: [])
+        let skippedBeforeRemoval = output.count("flow.render.live_overlay.skipped")
+        try await renderUntil { directDraws > firstDraws && output.count("flow.render.live_overlay.skipped") > skippedBeforeRemoval }
+
+        let firstAppearance = liveAppearances
+        store.updateNode("editable") { $0.data = "live" }
+        host.rootView = canvas(candidates: ["editable"])
+        try await renderUntil { liveAppearances > firstAppearance }
+    }
     #endif
 }

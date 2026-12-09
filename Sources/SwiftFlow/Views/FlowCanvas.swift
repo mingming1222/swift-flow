@@ -485,7 +485,8 @@ public struct FlowCanvas<
     @ViewBuilder
     private func canvasBody(in size: CGSize) -> some View {
         let preparationTiming = FlowPerformance.begin(scope: store.performanceScope)
-        let liveIDs: Set<String> = isLiveNodeOverlayEnabled
+        let usesLiveOverlay = isLiveNodeOverlayEnabled
+        let liveIDs: Set<String> = usesLiveOverlay
             ? liveNodeInteractionCoordinator.liveNodeIDs.union(store.nodes.compactMap {
                 (knownLiveNodeCandidates?.contains($0.id) ?? true) && liveNodeInteractionPredicate($0, store) ? $0.id : nil
             }) : []
@@ -510,6 +511,7 @@ public struct FlowCanvas<
         let _ = preparationTiming?.count("flow.render.prepared_nodes", prepared.symbols.count + prepared.direct.count)
         let _ = preparationTiming?.count("flow.render.prepared_batches", prepared.batches.count)
         let _ = preparationTiming?.count("flow.render.live_nodes", liveIDs.count)
+        let _ = preparationTiming?.count("flow.render.live_overlay.skipped", liveNodeSupport == .enabled && !usesLiveOverlay ? 1 : 0)
         let _ = preparationTiming?.end("flow.render.prepare")
         let canvasView = Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
             let timing = FlowPerformance.begin(scope: store.performanceScope)
@@ -1086,6 +1088,7 @@ public struct FlowCanvas<
         }
         let viewport = store.viewport
         let margin: CGFloat = 100
+        let usesLiveOverlay = isLiveNodeOverlayEnabled
 
         // Handle protrusion: resolved symbols include extra space for handles
         // that sit on the node border (half in, half out).
@@ -1132,7 +1135,7 @@ public struct FlowCanvas<
                 let visibleRect = CGRect(origin: .zero, size: canvasSize).insetBy(dx: -margin, dy: -margin)
                 guard viewportPlan != nil || visibleRect.intersects(geometry.drawRect) else { continue }
 
-                if isLiveNodeOverlayEnabled {
+                if usesLiveOverlay {
                     // Canvas and overlay share drawing ownership through warmup,
                     // interaction, capture handoff, failure and viewport gestures.
                     let presentationState = LiveNodePresentationState(
@@ -1175,6 +1178,7 @@ public struct FlowCanvas<
 
     var isLiveNodeOverlayEnabled: Bool {
         liveNodeSupport == .enabled
+            && (knownLiveNodeCandidates?.isEmpty != true || liveNodeInteractionCoordinator.hasLiveDrawingState)
     }
 
     // MARK: - Drawing: Selection Rect
