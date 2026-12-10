@@ -248,6 +248,82 @@ struct FlowPerformanceTests {
         #expect(output.samples.allSatisfy { $0.scope == 44 })
     }
 
+    @Test func mixedCompositeResolvesOnlyItsMemberSymbolAndKeepsTheBatchPainterSlot() async throws {
+        enum SymbolID: Hashable { case member }
+        let memberSymbolID = AnyHashable(SymbolID.member)
+        _ = NSApplication.shared
+        let output = PerformanceSamples()
+        FlowPerformance.configure { output.append($0) }
+        defer { FlowPerformance.configure(sink: nil) }
+        func node(_ id: String, x: CGFloat, zIndex: Int, parent: String? = nil) -> FlowNode<String> {
+            .init(id: id, position: .init(x: x, y: 15), size: .init(width: 40, height: 28),
+                  data: id, parentID: parent, zIndex: zIndex)
+        }
+        let group = node("group", x: 30, zIndex: 1)
+        let store = FlowStore(nodes: [
+            node("behind", x: 30, zIndex: 0), group,
+            node("member", x: 34, zIndex: 0, parent: "group"),
+            node("above", x: 30, zIndex: 2),
+            node("offscreen", x: 50_000, zIndex: 0),
+            node("offscreen-child", x: 50_000, zIndex: 0, parent: "offscreen"),
+        ], viewport: .init(offset: .init(x: 9, y: 17), zoom: 1.5))
+        store.atomicCompositeRootIDs = ["group", "offscreen"]
+        var prepared: Set<String> = [], fallback: Set<String> = []
+        var draws: [String] = []
+        var resolved = false
+        var batchTransform: CGAffineTransform?
+        let content = FlowCanvas(store: store) { node, _ in
+            fallback.insert(node.id)
+            return Color.gray
+        }
+            .atomicCompositedNodes(contentVersionForMembers: { _, _ in 1 })
+            .liveNodeCandidates([])
+            .directNodeDrawing { node in
+                { context in
+                    draws.append(node.id)
+                    context.fill(Path(CGRect(origin: .zero, size: node.size)), with: .color(.blue))
+                }
+            }
+            .directCompositeDrawing { nodes, bounds in
+                prepared.formUnion(nodes.map(\.id))
+                return .init(symbols: [.init(id: memberSymbolID, content: Color.orange.frame(width: 18, height: 12))]) {
+                    context in
+                    draws.append("group")
+                    batchTransform = context.transform
+                    context.fill(Path(CGRect(origin: .zero, size: bounds.size)), with: .color(.red))
+                    if let symbol = context.resolveSymbol(id: memberSymbolID) {
+                        resolved = true
+                        context.draw(symbol, at: .init(x: 14, y: 14))
+                    }
+                }
+            }
+            .viewportCulling(preloadMargin: 0, visualBounds: { .bounded($0.frame) })
+            .frame(width: 240, height: 160)
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 240, height: 160),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+            }
+            if resolved { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(resolved)
+        #expect(prepared == ["group", "member"])
+        #expect(fallback.isEmpty)
+        #expect(draws.suffix(3) == ["behind", "group", "above"])
+        let inset = FlowHandle.diameter / 2
+        let origin = store.viewport.canvasToScreen(.init(x: group.position.x - inset, y: group.position.y - inset))
+        #expect(batchTransform == .init(a: 1.5, b: 0, c: 0, d: 1.5, tx: origin.x, ty: origin.y))
+        #expect(output.count("flow.render.batch.direct_drawn") > 0)
+        #expect(output.count("flow.render.symbol.attempted") == 0)
+    }
+
     @Test func emptyCandidateScopeSkipsAndCanReopenAfterAnActualLiveSurfaceLeaves() async throws {
         let output = PerformanceSamples()
         FlowPerformance.configure { output.append($0) }

@@ -3,6 +3,29 @@ import SwiftUI
 
 import UniformTypeIdentifiers
 
+/// Paint for one composite in logical points relative to its bounds' top-left.
+/// Symbol IDs must be unique across the Canvas (use a client-owned key type).
+/// Resolve member symbols with the same `AnyHashable` ID used to register them.
+public struct FlowDirectCompositeDrawing {
+    public struct Symbol: Identifiable {
+        public let id: AnyHashable
+        let content: AnyView
+
+        public init<Content: View>(id: AnyHashable, content: Content) {
+            self.id = id
+            self.content = AnyView(content)
+        }
+    }
+
+    let symbols: [Symbol]
+    let draw: (inout GraphicsContext) -> Void
+
+    public init(symbols: [Symbol] = [], draw: @escaping (inout GraphicsContext) -> Void) {
+        self.symbols = symbols
+        self.draw = draw
+    }
+}
+
 public struct FlowCanvas<
     NodeData: Sendable & Hashable,
     NodeView: View
@@ -43,6 +66,7 @@ public struct FlowCanvas<
     private var compositeContentVersionForMembers: ((String, [FlowNode<NodeData>]) -> UInt64)?
     private var preparedCompositeIDsObserver: ((Set<String>) -> Void)?
     private var directCompositeContent: (([FlowNode<NodeData>], CGRect) -> AnyView?)?
+    private var prepareDirectCompositeDrawing: (([FlowNode<NodeData>], CGRect) -> FlowDirectCompositeDrawing?)?
     private typealias NodeDrawer = (inout GraphicsContext) -> Void
     private var prepareDirectNodeDrawing: ((FlowNode<NodeData>) -> NodeDrawer?)?
     private var atomicCompositeGroups = false
@@ -168,6 +192,18 @@ public struct FlowCanvas<
     ) -> Self {
         var copy = self
         copy.directCompositeContent = builder
+        return copy
+    }
+
+    /// Draws a viewport-prepared composite in its original painter slot, without
+    /// a View for the whole batch. The drawer can resolve the supplied symbols
+    /// in that same context and interleave them with direct paint.
+    /// Returning nil retains the standard composite renderer.
+    public func directCompositeDrawing(
+        _ prepare: @escaping ([FlowNode<NodeData>], CGRect) -> FlowDirectCompositeDrawing?
+    ) -> Self {
+        var copy = self
+        copy.prepareDirectCompositeDrawing = prepare
         return copy
     }
 
@@ -517,6 +553,7 @@ public struct FlowCanvas<
             }
         }
         let prepared = prepareNodeDrawing(viewportPlan: viewportPlan, compositePlan: compositePlan)
+        let composites = prepareCompositeDrawings(prepared.batches)
         let _ = preparedCompositeIDsObserver?(Set(prepared.batches.map(\.id)))
         let _ = preparationTiming?.count("flow.render.prepared_nodes", prepared.symbols.count + prepared.direct.count)
         let _ = preparationTiming?.count("flow.render.prepared_batches", prepared.batches.count)
@@ -541,7 +578,7 @@ public struct FlowCanvas<
             }
             drawConnectionDraft(context: &context, canvasSize: canvasSize)
             drawNodes(context: &context, canvasSize: canvasSize, compositePlan: compositePlan,
-                      viewportPlan: viewportPlan, directNodeDrawers: prepared.direct)
+                      viewportPlan: viewportPlan, directNodeDrawers: prepared.direct, directBatches: composites.direct)
             drawSelectionDecorations(layer: .overlay, context: &context, selection: selectionContext)
             drawSelectionRect(context: &context)
             frameDrawn?(canvasSize)
@@ -549,16 +586,18 @@ public struct FlowCanvas<
             ForEach(prepared.symbols) { node in
                 nodeSymbolContent(node).tag(node.id)
             }
-            ForEach(prepared.batches) { batch in
-                let members = batch.members.compactMap { store.nodeLookup[$0] }
-                let localVersion = compositeContentVersionForMembers?(batch.id, members)
-                if let contentVersion = localVersion ?? compositeContentVersion {
+            ForEach(composites.symbols) { symbol in
+                symbol.content.tag(symbol.id)
+            }
+            ForEach(composites.fallback) { entry in
+                let batch = entry.batch
+                if let contentVersion = entry.localVersion ?? compositeContentVersion {
                     let interaction = CompositeInteractionIdentity.resolve(
                         members: Set(batch.members), hover: store.hoveredNodeID,
-                        focus: store.focusedTarget, scoped: localVersion != nil)
+                        focus: store.focusedTarget, scoped: entry.localVersion != nil)
                     CompositeNodeContent(
-                        nodes: members,
-                        contexts: batch.members.compactMap { store.nodeLookup[$0].map(nodeRenderContext) },
+                        nodes: entry.members,
+                        contexts: entry.members.map(nodeRenderContext),
                         bounds: batch.bounds,
                         contentVersion: contentVersion,
                         hoveredID: interaction.hover,
@@ -1081,19 +1120,58 @@ public struct FlowCanvas<
         return (symbols, batches, direct)
     }
 
+    private struct CompositeFallback: Identifiable {
+        let batch: NodeCompositePlan.Batch
+        let members: [FlowNode<NodeData>]
+        let localVersion: UInt64?
+        var id: String { batch.id }
+    }
+
+    private func prepareCompositeDrawings(_ batches: [NodeCompositePlan.Batch])
+        -> (fallback: [CompositeFallback], direct: [String: NodeDrawer], symbols: [FlowDirectCompositeDrawing.Symbol]) {
+        var fallback: [CompositeFallback] = []
+        var direct: [String: NodeDrawer] = [:]
+        var symbols: [FlowDirectCompositeDrawing.Symbol] = []
+        let prepare = knownLiveNodeCandidates != nil || !isLiveNodeOverlayEnabled ? prepareDirectCompositeDrawing : nil
+        let snapshots = store.nodeSnapshots
+        let checksMembers = knownLiveNodeCandidates?.isEmpty == false || !snapshots.isEmpty
+            || liveNodeInteractionCoordinator.hasLiveDrawingState
+        for batch in batches {
+            let members = batch.members.compactMap { store.nodeLookup[$0] }
+            // Clients use the version callback to cache layout inputs for both
+            // rendering paths, so prepare it before asking for direct paint.
+            let localVersion = compositeContentVersionForMembers?(batch.id, members)
+            if let prepare,
+               !checksMembers || !batch.members.contains(where: { knownLiveNodeCandidates?.contains($0) == true
+                   || snapshots[$0] != nil || liveNodeInteractionCoordinator.hasLiveDrawingState(for: $0) }),
+               let drawing = prepare(members, batch.bounds) {
+                direct[batch.id] = drawing.draw
+                symbols.append(contentsOf: drawing.symbols)
+            } else {
+                fallback.append(.init(batch: batch, members: members, localVersion: localVersion))
+            }
+        }
+        return (fallback, direct, symbols)
+    }
+
     private func drawNodes(context: inout GraphicsContext, canvasSize: CGSize, compositePlan: NodeCompositePlan,
-                           viewportPlan: FlowViewportRenderPlan?, directNodeDrawers: [String: NodeDrawer]) {
+                           viewportPlan: FlowViewportRenderPlan?, directNodeDrawers: [String: NodeDrawer],
+                           directBatches: [String: NodeDrawer]) {
         let timing = FlowPerformance.begin(scope: store.performanceScope)
         var attempted = 0
         var resolvedCount = 0
         var suppressed = 0
         var directCount = 0
+        var directBatchCount = 0
         defer {
             timing?.count("flow.render.symbol.attempted", attempted)
             timing?.count("flow.render.symbol.resolved", resolvedCount)
             timing?.count("flow.render.node.suppressed", suppressed)
             if !directNodeDrawers.isEmpty {
                 timing?.count("flow.render.node.direct_drawn", directCount)
+            }
+            if !directBatches.isEmpty {
+                timing?.count("flow.render.batch.direct_drawn", directBatchCount)
             }
             timing?.end("flow.render.draw_nodes")
         }
@@ -1126,6 +1204,11 @@ public struct FlowCanvas<
                        let node = store.nodeLookup[batch.drawAtID] {
                         drawDirectNode(draw, position: node.position, viewport: viewport, context: context)
                         if timing != nil { directCount += 1 }
+                        continue
+                    }
+                    if let draw = directBatches[batch.id] {
+                        drawDirectNode(draw, position: bounds.origin, viewport: viewport, context: context)
+                        if timing != nil { directBatchCount += 1 }
                         continue
                     }
                     if timing != nil { attempted += 1 }
