@@ -48,6 +48,16 @@ public struct FlowCanvas<
     private var atomicCompositeGroups = false
     private var viewportCullingConfiguration: ViewportCullingConfiguration<NodeData>?
     private var rendersEdges = true
+    private var frameDrawn: (@MainActor (CGSize) -> Void)?
+
+    /// Observes completion of the synchronous Canvas drawing pass, including an empty canvas.
+    /// This is not a compositor presentation acknowledgment. Defer SwiftUI state changes
+    /// until the callback has returned.
+    public func onCanvasFrameDrawn(_ observer: (@MainActor (CGSize) -> Void)?) -> Self {
+        var copy = self
+        copy.frameDrawn = observer
+        return copy
+    }
 
     /// Suppress the built-in edge layer when a caller draws edges separately.
     /// Connection drafts, selection and Store edge semantics remain intact.
@@ -534,6 +544,7 @@ public struct FlowCanvas<
                       viewportPlan: viewportPlan, directNodeDrawers: prepared.direct)
             drawSelectionDecorations(layer: .overlay, context: &context, selection: selectionContext)
             drawSelectionRect(context: &context)
+            frameDrawn?(canvasSize)
         } symbols: {
             ForEach(prepared.symbols) { node in
                 nodeSymbolContent(node).tag(node.id)

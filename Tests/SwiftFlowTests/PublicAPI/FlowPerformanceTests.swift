@@ -146,6 +146,29 @@ struct FlowPerformanceTests {
     }
 
     #if os(macOS)
+    @Test func emptyCanvasNotifiesWithTheDrawnSize() async throws {
+        _ = NSApplication.shared
+        var drawnSizes: [CGSize] = []
+        let content = FlowCanvas(store: FlowStore<String>()) { _, _ in EmptyView() }
+            .onCanvasFrameDrawn { drawnSizes.append($0) }
+            .frame(width: 320, height: 240)
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+            }
+            if !drawnSizes.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(drawnSizes.last == CGSize(width: 320, height: 240))
+    }
+
     @Test func realCanvasDrawAndMountedReadinessReachConsumer() async throws {
         let output = PerformanceSamples()
         FlowPerformance.configure { output.append($0) }
