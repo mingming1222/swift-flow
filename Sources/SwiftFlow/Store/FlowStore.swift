@@ -49,8 +49,8 @@ public final class FlowStore<Data: Sendable & Hashable> {
     /// Indices into `nodes` sorted by zIndex descending (front-to-back).
     /// Stable: among equal zIndex, later array index (added later) appears first.
     private(set) var nodeIndicesFrontToBack: [Int] = []
-    /// Hit-test order derived from front-to-back order, with descendants before ancestors.
-    private var nodeIndicesHitTestOrder: [Int] = []
+    /// Descendants precede ancestors. A flat canvas uses the painter order as-is.
+    private var hierarchicalHitTestOrder: [Int]?
     /// Order only; hit tests always use the current node geometry.
     @ObservationIgnored private var atomicHitTestOrder: [Int]?
 
@@ -146,7 +146,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     private var interactionNodeIndices: [Int] {
         let roots = atomicCompositeRootIDs
-        guard !roots.isEmpty else { return nodeIndicesHitTestOrder }
+        guard !roots.isEmpty else { return hierarchicalHitTestOrder ?? nodeIndicesFrontToBack }
         let frontToBack = nodeIndicesFrontToBack
         if let atomicHitTestOrder { return atomicHitTestOrder }
 
@@ -2061,7 +2061,11 @@ public final class FlowStore<Data: Sendable & Hashable> {
             }
             return lhs > rhs
         }
-        nodeIndicesHitTestOrder = nodeIndicesFrontToBack.enumerated()
+        guard nodes.contains(where: { $0.parentID != nil }) else {
+            hierarchicalHitTestOrder = nil
+            return
+        }
+        hierarchicalHitTestOrder = nodeIndicesFrontToBack.enumerated()
             .sorted { lhs, rhs in
                 let lhsID = nodes[lhs.element].id
                 let rhsID = nodes[rhs.element].id

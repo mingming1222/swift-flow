@@ -200,6 +200,31 @@ struct NodeCompositePlanTests {
         }
     }
 
+    @Test func overlappingNodesUsePainterOrderExceptWhileParented() {
+        let size = CGSize(width: 80, height: 80)
+        let handle = HandleDeclaration(id: "port", type: .source, position: .center)
+        let store = FlowStore(nodes: [
+            FlowNode(id: "child", position: .zero, size: size, data: "Child", zIndex: 0, handles: [handle]),
+            FlowNode(id: "parent", position: .zero, size: size, data: "Parent", acceptsChildren: true, zIndex: 5, handles: [handle]),
+            FlowNode(id: "later", position: .zero, size: size, data: "Later", zIndex: 5, handles: [handle])
+        ])
+        let point = CGPoint(x: 40, y: 40)
+        func expectHit(_ id: String) {
+            #expect(store.hitTestNode(at: point) == id)
+            #expect(store.hitTestHandle(at: point)?.nodeID == id)
+        }
+
+        expectHit("later")
+        store.removeNode("later")
+        expectHit("parent")
+        store.setParent(of: "child", to: "parent")
+        expectHit("child")
+        store.setParent(of: "child", to: nil)
+        expectHit("parent")
+        store.updateNode("child") { $0.zIndex = 6 }
+        expectHit("child")
+    }
+
     @Test func atomicHitTestingUsesTheSameBoundaryAsPainterOrderAndExpandsOnEntry() {
         let nodes = [
             FlowNode(id: "group", position: .zero, size: CGSize(width: 200, height: 100), data: "Group", zIndex: -2),
