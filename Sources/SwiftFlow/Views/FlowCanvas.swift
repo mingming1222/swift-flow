@@ -96,12 +96,17 @@ public struct FlowCanvas<
     /// Unknown bounds and explicitly retained IDs are never dropped.
     /// Change `coverageRevision` when external ink inputs change. Node changes
     /// invalidate preparation automatically; nil uses uncached preparation.
+    /// `coarseVisualOutset` optionally supplies a conservative expansion of
+    /// a standalone node's layout frame. Disjoint nodes skip `visualBounds`;
+    /// nil uses that detailed resolver. Both callbacks share the revision.
     public func viewportCulling(preloadMargin: CGFloat = 100, retainedNodeIDs: Set<String> = [],
                                 coverageRevision: @escaping () -> UInt64? = { nil },
+                                coarseVisualOutset: ((FlowNode<NodeData>) -> CGFloat?)? = nil,
                                 visualBounds: @escaping (FlowNode<NodeData>) -> FlowVisualBounds) -> Self {
         var copy = self
         copy.viewportCullingConfiguration = .init(preloadMargin: preloadMargin,
-            retainedNodeIDs: retainedNodeIDs, coverageRevision: coverageRevision, visualBounds: visualBounds)
+            retainedNodeIDs: retainedNodeIDs, coverageRevision: coverageRevision,
+            coarseVisualOutset: coarseVisualOutset, visualBounds: visualBounds)
         return copy
     }
 
@@ -551,7 +556,9 @@ public struct FlowCanvas<
         )
         let viewportPreparation = viewportCullingConfiguration.map { configuration in
             viewportCoverage.prepare(store: store, roots: compositeRoots, atomic: atomicCompositeGroups,
-                                     revision: configuration.coverageRevision(), visualBounds: configuration.visualBounds)
+                                     revision: configuration.coverageRevision(),
+                                     coarseVisualOutset: configuration.coarseVisualOutset,
+                                     visualBounds: configuration.visualBounds)
         }
         let compositePlan = viewportPreparation?.composite
             ?? store.compositeNodePlan(roots: compositeRoots, atomic: atomicCompositeGroups)
@@ -559,7 +566,11 @@ public struct FlowCanvas<
             viewportPreparation.map {
                 FlowViewportRenderPlan(coverage: $0.coverage, viewport: store.viewport, canvasSize: size,
                     preloadMargin: configuration.preloadMargin, retainedIDs: configuration.retainedNodeIDs,
-                    performanceScope: store.performanceScope)
+                    performanceScope: store.performanceScope) { index in
+                    let node = store.nodes[index]
+                    guard case let .bounded(rect) = configuration.visualBounds(node) else { return nil }
+                    return FlowViewportCoverage.normalizedBounds(rect, frame: node.frame)
+                }
             }
         }
         let prepared = prepareNodeDrawing(viewportPlan: viewportPlan, compositePlan: compositePlan)
