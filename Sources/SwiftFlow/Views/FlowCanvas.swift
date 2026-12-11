@@ -73,7 +73,16 @@ public struct FlowCanvas<
     private var atomicCompositeGroups = false
     private var viewportCullingConfiguration: ViewportCullingConfiguration<NodeData>?
     private var rendersEdges = true
+    private var leftDrawingOverflow: CGFloat = 0
     private var frameDrawn: (@MainActor (CGSize) -> Void)?
+
+    /// Draws past the physical left edge without expanding the layout, gesture
+    /// coordinates, or native input surface. The ancestor must allow that ink.
+    public func drawingOverflowOnLeft(_ width: CGFloat) -> Self {
+        var copy = self
+        copy.leftDrawingOverflow = width.isFinite ? max(0, width) : 0
+        return copy
+    }
 
     /// Observes completion of the synchronous Canvas drawing pass, including an empty canvas.
     /// This is not a compositor presentation acknowledgment. Defer SwiftUI state changes
@@ -545,6 +554,10 @@ public struct FlowCanvas<
 
     @ViewBuilder
     private func canvasBody(in size: CGSize) -> some View {
+        let overflow = leftDrawingOverflow
+        let drawingBounds = CGRect(x: -overflow, y: 0, width: size.width + overflow, height: size.height)
+        let viewport = store.viewport
+        let drawingViewport = Viewport(offset: CGPoint(x: viewport.offset.x + overflow, y: viewport.offset.y), zoom: viewport.zoom)
         let preparationTiming = FlowPerformance.begin(scope: store.performanceScope)
         let usesLiveOverlay = isLiveNodeOverlayEnabled
         let liveIDs: Set<String> = usesLiveOverlay
@@ -564,7 +577,7 @@ public struct FlowCanvas<
             ?? store.compositeNodePlan(roots: compositeRoots, atomic: atomicCompositeGroups)
         let viewportPlan = viewportCullingConfiguration.flatMap { configuration in
             viewportPreparation.map {
-                FlowViewportRenderPlan(coverage: $0.coverage, viewport: store.viewport, canvasSize: size,
+                FlowViewportRenderPlan(coverage: $0.coverage, viewport: drawingViewport, canvasSize: drawingBounds.size,
                     preloadMargin: configuration.preloadMargin, retainedIDs: configuration.retainedNodeIDs,
                     performanceScope: store.performanceScope) { index in
                     let node = store.nodes[index]
@@ -581,28 +594,31 @@ public struct FlowCanvas<
         let _ = preparationTiming?.count("flow.render.live_nodes", liveIDs.count)
         let _ = preparationTiming?.count("flow.render.live_overlay.skipped", liveNodeSupport == .enabled && !usesLiveOverlay ? 1 : 0)
         let _ = preparationTiming?.end("flow.render.prepare")
-        let canvasView = Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
+        let canvasView = Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, _ in
             let timing = FlowPerformance.begin(scope: store.performanceScope)
             defer { timing?.end("flow.render.draw_callback") }
+            if overflow > 0 { context.translateBy(x: overflow, y: 0) }
+            var chrome = context
+            if overflow > 0 { chrome.clip(to: Path(CGRect(origin: .zero, size: size))) }
             let selectionContext = SelectionContextResolver.resolve(
                 store: store,
-                canvasSize: canvasSize
+                canvasSize: size
             )
-            drawBackground(context: &context, canvasSize: canvasSize)
-            drawSelectionDecorations(layer: .background, context: &context, selection: selectionContext)
+            drawBackground(context: &context, bounds: drawingBounds)
+            drawSelectionDecorations(layer: .background, context: &chrome, selection: selectionContext)
             if rendersEdges {
                 if edgeContentBuilder != nil {
-                    drawEdgesViaSymbols(context: &context, canvasSize: canvasSize)
+                    drawEdgesViaSymbols(context: &context, bounds: drawingBounds)
                 } else {
-                    drawEdgesViaGraphicsContext(context: &context, canvasSize: canvasSize)
+                    drawEdgesViaGraphicsContext(context: &context, bounds: drawingBounds)
                 }
             }
-            drawConnectionDraft(context: &context, canvasSize: canvasSize)
-            drawNodes(context: &context, canvasSize: canvasSize, compositePlan: compositePlan,
+            drawConnectionDraft(context: &chrome, canvasSize: size)
+            drawNodes(context: &context, bounds: drawingBounds, compositePlan: compositePlan,
                       viewportPlan: viewportPlan, directNodeDrawers: prepared.direct, directBatches: composites.direct)
-            drawSelectionDecorations(layer: .overlay, context: &context, selection: selectionContext)
-            drawSelectionRect(context: &context)
-            frameDrawn?(canvasSize)
+            drawSelectionDecorations(layer: .overlay, context: &chrome, selection: selectionContext)
+            drawSelectionRect(context: &chrome)
+            frameDrawn?(size)
         } symbols: {
             ForEach(prepared.symbols) { node in
                 nodeSymbolContent(node).tag(node.id)
@@ -650,6 +666,14 @@ public struct FlowCanvas<
                 }
             }
         }
+        .frame(width: drawingBounds.width, height: drawingBounds.height)
+        .offset(x: -overflow / 2)
+        .allowsHitTesting(false)
+
+        // Keep event delivery on the unextended canvas, including when the
+        // drawn surface extends beyond its native hosting view.
+        let inputView = Color.clear
+        .contentShape(Rectangle())
         .gesture(primaryDragGesture)
         #if os(iOS)
         .gesture(magnifyGesture)
@@ -737,8 +761,9 @@ public struct FlowCanvas<
             },
             acceptsPointerInput: acceptsPointerInput
         ) {
-            canvasView
+            inputView
         }
+        .background { canvasView }
 
         ZStack {
             SelectionAccessoryLayerView(
@@ -820,8 +845,9 @@ public struct FlowCanvas<
             registeredDropTypes: registeredDropTypes,
             onDrop: dropHandler
         ) {
-            canvasView
+            inputView
         }
+        .background { canvasView }
         .onContinuousHover { phase in
             guard acceptsPointerInput else { return }
             switch phase {
@@ -901,7 +927,7 @@ public struct FlowCanvas<
 
     // MARK: - Drawing: Background
 
-    private func drawBackground(context: inout GraphicsContext, canvasSize: CGSize) {
+    private func drawBackground(context: inout GraphicsContext, bounds: CGRect) {
         let style = store.configuration.backgroundStyle
         guard style.pattern != .none else { return }
 
@@ -924,7 +950,7 @@ public struct FlowCanvas<
         let coarseScreenSpacing = coarseSpacing * viewport.zoom
         if coarseScreenSpacing >= minScreenSpacing {
             drawBackgroundPattern(
-                context: &context, canvasSize: canvasSize,
+                context: &context, bounds: bounds,
                 style: style, viewport: viewport,
                 spacing: coarseSpacing, alpha: 1.0
             )
@@ -938,7 +964,7 @@ public struct FlowCanvas<
         let fineAlpha = 0.4 + 0.6 * t
         if fineAlpha > 0.01 {
             drawBackgroundPattern(
-                context: &context, canvasSize: canvasSize,
+                context: &context, bounds: bounds,
                 style: style, viewport: viewport,
                 spacing: levelSpacing, alpha: fineAlpha
             )
@@ -947,14 +973,14 @@ public struct FlowCanvas<
 
     private func drawBackgroundPattern(
         context: inout GraphicsContext,
-        canvasSize: CGSize,
+        bounds: CGRect,
         style: BackgroundStyle,
         viewport: Viewport,
         spacing: CGFloat,
         alpha: CGFloat
     ) {
-        let topLeft = viewport.screenToCanvas(.zero)
-        let bottomRight = viewport.screenToCanvas(CGPoint(x: canvasSize.width, y: canvasSize.height))
+        let topLeft = viewport.screenToCanvas(bounds.origin)
+        let bottomRight = viewport.screenToCanvas(CGPoint(x: bounds.maxX, y: bounds.maxY))
 
         let startX = (topLeft.x / spacing).rounded(.down) * spacing
         let startY = (topLeft.y / spacing).rounded(.down) * spacing
@@ -973,16 +999,16 @@ public struct FlowCanvas<
             var x = startX
             while x <= endX {
                 let screenX = x * viewport.zoom + viewport.offset.x
-                gridPath.move(to: CGPoint(x: screenX, y: 0))
-                gridPath.addLine(to: CGPoint(x: screenX, y: canvasSize.height))
+                gridPath.move(to: CGPoint(x: screenX, y: bounds.minY))
+                gridPath.addLine(to: CGPoint(x: screenX, y: bounds.maxY))
                 x += spacing
             }
 
             var y = startY
             while y <= endY {
                 let screenY = y * viewport.zoom + viewport.offset.y
-                gridPath.move(to: CGPoint(x: 0, y: screenY))
-                gridPath.addLine(to: CGPoint(x: canvasSize.width, y: screenY))
+                gridPath.move(to: CGPoint(x: bounds.minX, y: screenY))
+                gridPath.addLine(to: CGPoint(x: bounds.maxX, y: screenY))
                 y += spacing
             }
 
@@ -1019,7 +1045,7 @@ public struct FlowCanvas<
 
     // MARK: - Drawing: Edges (GraphicsContext batch)
 
-    private func drawEdgesViaGraphicsContext(context: inout GraphicsContext, canvasSize: CGSize) {
+    private func drawEdgesViaGraphicsContext(context: inout GraphicsContext, bounds: CGRect) {
         let style = store.configuration.edgeStyle
         let viewport = store.viewport
 
@@ -1038,10 +1064,10 @@ public struct FlowCanvas<
             let screenSource = viewport.canvasToScreen(source.point)
             let screenTarget = viewport.canvasToScreen(target.point)
             let margin: CGFloat = 100
-            if (screenSource.x < -margin && screenTarget.x < -margin) ||
-               (screenSource.x > canvasSize.width + margin && screenTarget.x > canvasSize.width + margin) ||
-               (screenSource.y < -margin && screenTarget.y < -margin) ||
-               (screenSource.y > canvasSize.height + margin && screenTarget.y > canvasSize.height + margin) {
+            if (screenSource.x < bounds.minX - margin && screenTarget.x < bounds.minX - margin) ||
+               (screenSource.x > bounds.maxX + margin && screenTarget.x > bounds.maxX + margin) ||
+               (screenSource.y < bounds.minY - margin && screenTarget.y < bounds.minY - margin) ||
+               (screenSource.y > bounds.maxY + margin && screenTarget.y > bounds.maxY + margin) {
                 continue
             }
 
@@ -1186,7 +1212,7 @@ public struct FlowCanvas<
         return (fallback, direct, symbols)
     }
 
-    private func drawNodes(context: inout GraphicsContext, canvasSize: CGSize, compositePlan: NodeCompositePlan,
+    private func drawNodes(context: inout GraphicsContext, bounds: CGRect, compositePlan: NodeCompositePlan,
                            viewportPlan: FlowViewportRenderPlan?, directNodeDrawers: [String: NodeDrawer],
                            directBatches: [String: NodeDrawer]) {
         let timing = FlowPerformance.begin(scope: store.performanceScope)
@@ -1208,7 +1234,7 @@ public struct FlowCanvas<
             timing?.end("flow.render.draw_nodes")
         }
         let viewport = store.viewport
-        let margin: CGFloat = 100
+        let visibleRect = bounds.insetBy(dx: -100, dy: -100)
         let usesLiveOverlay = isLiveNodeOverlayEnabled
 
         // Handle protrusion: resolved symbols include extra space for handles
@@ -1232,7 +1258,7 @@ public struct FlowCanvas<
                 let bounds = batch.bounds
                 let rect = CGRect(origin: viewport.canvasToScreen(bounds.origin),
                                   size: CGSize(width: bounds.width * viewport.zoom, height: bounds.height * viewport.zoom))
-                if viewportPlan != nil || CGRect(origin: .zero, size: canvasSize).insetBy(dx: -margin, dy: -margin).intersects(rect) {
+                if viewportPlan != nil || visibleRect.intersects(rect) {
                     if !directNodeDrawers.isEmpty, let draw = directNodeDrawers[batch.drawAtID],
                        let node = store.nodeLookup[batch.drawAtID] {
                         drawDirectNode(draw, position: node.position, viewport: viewport, context: context)
@@ -1260,7 +1286,6 @@ public struct FlowCanvas<
                     handleInset: handleInset
                 )
 
-                let visibleRect = CGRect(origin: .zero, size: canvasSize).insetBy(dx: -margin, dy: -margin)
                 guard viewportPlan != nil || visibleRect.intersects(geometry.drawRect) else { continue }
 
                 if usesLiveOverlay {
@@ -1632,9 +1657,9 @@ public struct FlowCanvas<
 
     // MARK: - Drawing: Edges (symbol-based)
 
-    private func drawEdgesViaSymbols(context: inout GraphicsContext, canvasSize: CGSize) {
+    private func drawEdgesViaSymbols(context: inout GraphicsContext, bounds: CGRect) {
         let viewport = store.viewport
-        let margin: CGFloat = 50
+        let visibleRect = bounds.insetBy(dx: -50, dy: -50)
 
         for edge in store.edges {
             guard let geometry = computeEdgeGeometry(for: edge) else { continue }
@@ -1649,7 +1674,6 @@ public struct FlowCanvas<
                 height: screenMax.y - screenMin.y
             ).standardized
 
-            let visibleRect = CGRect(origin: .zero, size: canvasSize).insetBy(dx: -margin, dy: -margin)
             guard visibleRect.intersects(screenBounds) else { continue }
 
             if let resolved = context.resolveSymbol(id: EdgeSymbolID(edgeID: edge.id)) {

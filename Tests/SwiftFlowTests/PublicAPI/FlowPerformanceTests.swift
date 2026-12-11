@@ -169,6 +169,46 @@ struct FlowPerformanceTests {
         #expect(drawnSizes.last == CGSize(width: 320, height: 240))
     }
 
+    @Test func leftDrawingOverflowPreparesOffscreenInkWithoutMovingTheViewport() async throws {
+        _ = NSApplication.shared
+        let camera = Viewport(offset: .init(x: 10, y: 5), zoom: 2)
+        let left = FlowNode(id: "left", position: .init(x: -35, y: 12), size: .init(width: 10, height: 10), data: "")
+        let right = FlowNode(id: "right", position: .init(x: 65, y: 12), size: .init(width: 10, height: 10), data: "")
+        let store = FlowStore(nodes: [left, right], viewport: camera)
+        var drawn: [String: CGPoint] = [:]
+        var reportedSize: CGSize?
+        let content = FlowCanvas(store: store) { _, _ in EmptyView() }
+            .liveNodeSupport(.disabled)
+            .viewportCulling(preloadMargin: 0) { .bounded($0.frame) }
+            .directNodeDrawing { node in
+                { context in
+                    drawn[node.id] = CGPoint(x: context.transform.tx, y: context.transform.ty)
+                    context.fill(Path(CGRect(origin: .zero, size: node.size)), with: .color(.blue))
+                }
+            }
+            .drawingOverflowOnLeft(80)
+            .onCanvasFrameDrawn { reportedSize = $0 }
+            .frame(width: 120, height: 100)
+            .padding(.leading, 80)
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+            }
+            if reportedSize != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(drawn == ["left": CGPoint(x: 20, y: 29)])
+        #expect(reportedSize == CGSize(width: 120, height: 100))
+        #expect(store.viewport == camera)
+    }
+
     @Test func realCanvasDrawAndMountedReadinessReachConsumer() async throws {
         let output = PerformanceSamples()
         FlowPerformance.configure { output.append($0) }
