@@ -181,11 +181,13 @@ struct FlowPerformanceTests {
             FlowNode(id: "fallback", position: .zero, data: "node"),
             FlowNode(id: "candidate", position: .zero, data: "node"),
             FlowNode(id: "snapshot", position: .zero, data: "node"),
+            FlowNode(id: "external-editor", position: .zero, data: "node"),
+            FlowNode(id: "external-editor-batch", position: .zero, data: "node"),
             FlowNode(id: "distant", position: .init(x: 100_000, y: 100_000), data: "node"),
         ], viewport: .init(offset: .init(x: 5, y: 10), zoom: 2))
         // Scenario gives closed leaves a singleton atomic batch; keep one
         // direct node outside a batch to verify their shared paint order.
-        store.atomicCompositeRootIDs = ["back", "fallback", "snapshot"]
+        store.atomicCompositeRootIDs = ["back", "fallback", "snapshot", "external-editor-batch"]
         store.performanceScope = 44
         let image = try TestCGImageFactory.make(width: 20, height: 20)
         store.setNodeSnapshot(FlowNodeSnapshot(cgImage: image, scale: 1), for: "snapshot")
@@ -199,6 +201,7 @@ struct FlowPerformanceTests {
         }
             .atomicCompositedNodes(contentVersionForMembers: { _, _ in 1 })
             .liveNodeCandidates(["candidate"])
+            .suppressStandaloneNodeDrawing(for: ["external-editor", "external-editor-batch"])
             .directNodeDrawing { node in
                 preparedIDs.insert(node.id)
                 guard node.id != "fallback" else { return nil }

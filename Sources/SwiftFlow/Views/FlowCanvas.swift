@@ -69,6 +69,7 @@ public struct FlowCanvas<
     private var prepareDirectCompositeDrawing: (([FlowNode<NodeData>], CGRect) -> FlowDirectCompositeDrawing?)?
     private typealias NodeDrawer = (inout GraphicsContext) -> Void
     private var prepareDirectNodeDrawing: ((FlowNode<NodeData>) -> NodeDrawer?)?
+    private var suppressedStandaloneNodeIDs: Set<String> = []
     private var atomicCompositeGroups = false
     private var viewportCullingConfiguration: ViewportCullingConfiguration<NodeData>?
     private var rendersEdges = true
@@ -220,6 +221,15 @@ public struct FlowCanvas<
     ) -> Self {
         var copy = self
         copy.prepareDirectNodeDrawing = prepare
+        return copy
+    }
+
+    /// Omits Canvas content for the given nodes when drawn individually,
+    /// including singleton batches. Store geometry, selection, hit testing,
+    /// live overlays, and multi-member batch drawing are unchanged.
+    public func suppressStandaloneNodeDrawing(for ids: Set<String>) -> Self {
+        var copy = self
+        copy.suppressedStandaloneNodeIDs = ids
         return copy
     }
 
@@ -1086,17 +1096,26 @@ public struct FlowCanvas<
 
     // MARK: - Drawing: Nodes
 
+    private func suppressesStandaloneDrawing(_ batch: NodeCompositePlan.Batch) -> Bool {
+        batch.members.count == 1 && suppressedStandaloneNodeIDs.contains(batch.drawAtID)
+    }
+
     private func prepareNodeDrawing(
         viewportPlan: FlowViewportRenderPlan?, compositePlan: NodeCompositePlan
     ) -> (symbols: [FlowNode<NodeData>], batches: [NodeCompositePlan.Batch], direct: [String: NodeDrawer]) {
         let nodes = store.nodes
         guard let viewportPlan else {
-            return (nodes.filter { !compositePlan.memberIDs.contains($0.id) }, compositePlan.batches, [:])
+            return (nodes.filter { !compositePlan.memberIDs.contains($0.id)
+                       && !suppressedStandaloneNodeIDs.contains($0.id) },
+                    compositePlan.batches.filter { !suppressesStandaloneDrawing($0) }, [:])
         }
         // Without authoritative candidate IDs, any node could host LiveNode
         // content that the registrar hasn't discovered yet.
         guard let prepare = prepareDirectNodeDrawing, knownLiveNodeCandidates != nil || !isLiveNodeOverlayEnabled else {
-            return (viewportPlan.preparedNodeIndices.map { nodes[$0] }, viewportPlan.preparedBatches, [:])
+            return (viewportPlan.preparedNodeIndices.compactMap {
+                let node = nodes[$0]
+                return suppressedStandaloneNodeIDs.contains(node.id) ? nil : node
+            }, viewportPlan.preparedBatches.filter { !suppressesStandaloneDrawing($0) }, [:])
         }
         let snapshots = store.nodeSnapshots
         func drawer(for node: FlowNode<NodeData>) -> NodeDrawer? {
@@ -1108,10 +1127,12 @@ public struct FlowCanvas<
         var direct: [String: NodeDrawer] = [:]
         for index in viewportPlan.preparedNodeIndices {
             let node = nodes[index]
+            guard !suppressedStandaloneNodeIDs.contains(node.id) else { continue }
             if let draw = drawer(for: node) { direct[node.id] = draw }
             else { symbols.append(node) }
         }
         let batches = viewportPlan.preparedBatches.filter { batch in
+            if suppressesStandaloneDrawing(batch) { return false }
             guard batch.members.count == 1, let node = store.nodeLookup[batch.drawAtID],
                   let draw = drawer(for: node) else { return true }
             direct[node.id] = draw
@@ -1196,6 +1217,7 @@ public struct FlowCanvas<
         for unit in units {
             switch unit {
             case let .batch(batch):
+                guard !suppressesStandaloneDrawing(batch) else { continue }
                 let bounds = batch.bounds
                 let rect = CGRect(origin: viewport.canvasToScreen(bounds.origin),
                                   size: CGSize(width: bounds.width * viewport.zoom, height: bounds.height * viewport.zoom))
@@ -1219,6 +1241,7 @@ public struct FlowCanvas<
                 }
             case let .node(index):
                 let node = store.nodes[index]
+                guard !suppressedStandaloneNodeIDs.contains(node.id) else { continue }
                 let geometry = LiveNodeScreenGeometry(
                     nodePosition: node.position,
                     nodeSize: node.size,
