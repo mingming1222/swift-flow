@@ -2054,13 +2054,7 @@ public final class FlowStore<Data: Sendable & Hashable> {
 
     private func rebuildSortedNodes() {
         atomicHitTestOrder = nil
-        // Stable sort: among equal zIndex, preserve reversed array order (later = front)
-        nodeIndicesFrontToBack = nodes.indices.sorted { lhs, rhs in
-            if nodes[lhs].zIndex != nodes[rhs].zIndex {
-                return nodes[lhs].zIndex > nodes[rhs].zIndex
-            }
-            return lhs > rhs
-        }
+        nodeIndicesFrontToBack = painterOrder()
         guard nodes.contains(where: { $0.parentID != nil }) else {
             hierarchicalHitTestOrder = nil
             return
@@ -2079,6 +2073,23 @@ public final class FlowStore<Data: Sendable & Hashable> {
                 return lhs.offset < rhs.offset
             }
             .map(\.element)
+    }
+
+    private func painterOrder() -> [Int] {
+        let nodes = self.nodes
+        var previousZ = Int.min
+        let alreadyBackToFront = nodes.allSatisfy { node in
+            let z = node.zIndex
+            guard z >= previousZ else { return false }
+            previousZ = z
+            return true
+        }
+        // Reversing also puts later indices first within the same zIndex.
+        if alreadyBackToFront { return Array(nodes.indices.reversed()) }
+        return nodes.indices.sorted { lhs, rhs in
+            let left = nodes[lhs].zIndex, right = nodes[rhs].zIndex
+            return left == right ? lhs > rhs : left > right
+        }
     }
 
     private func rebuildConnectionLookup() {

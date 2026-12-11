@@ -200,6 +200,26 @@ struct NodeCompositePlanTests {
         }
     }
 
+    @Test func reversingOrderedLayersAndSortingMixedLayersPreserveTiePriority() {
+        let size = CGSize(width: 80, height: 80)
+        let store = FlowStore(nodes: [
+            FlowNode(id: "back", position: .zero, size: size, data: "Back", zIndex: .min),
+            FlowNode(id: "first", position: .zero, size: size, data: "First", zIndex: 3),
+            FlowNode(id: "later", position: .zero, size: size, data: "Later", zIndex: 3)
+        ])
+        let point = CGPoint(x: 40, y: 40)
+        #expect(store.nodesInHitTestOrder.map(\.id) == ["later", "first", "back"])
+        #expect(store.hitTestNode(at: point) == "later")
+
+        store.updateNode("back") { $0.zIndex = .max }
+        #expect(store.nodesInHitTestOrder.map(\.id) == ["back", "later", "first"])
+        #expect(store.hitTestNode(at: point) == "back")
+
+        store.updateNode("back") { $0.zIndex = 3 }
+        #expect(store.nodesInHitTestOrder.map(\.id) == ["later", "first", "back"])
+        #expect(store.hitTestNode(at: point) == "later")
+    }
+
     @Test func overlappingNodesUsePainterOrderExceptWhileParented() {
         let size = CGSize(width: 80, height: 80)
         let handle = HandleDeclaration(id: "port", type: .source, position: .center)
