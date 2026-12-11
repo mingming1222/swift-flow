@@ -54,16 +54,21 @@ import SwiftUI
 
     @Test func touchingViewportBoundaryIsVisibleAndInvalidBoundsAreUnknown() {
         let nodes = [FlowNode(id: "edge", position: .init(x: 205, y: 20), size: .init(width: 20, height: 20), data: "edge"),
-                     FlowNode(id: "invalid", position: .init(x: 400, y: 0), data: "invalid")]
+                     FlowNode(id: "invalid", position: .init(x: 400, y: 0), data: "invalid"),
+                     FlowNode(id: "unbounded", position: .init(x: 700, y: 0), data: "unbounded")]
         let store = FlowStore(nodes: nodes)
         let coverage = FlowViewportCoverage(store: store, composite: store.compositeNodePlan(roots: [])) {
-            $0.id == "invalid" ? .bounded(.init(x: CGFloat.nan, y: 0, width: 1, height: 1)) : .bounded($0.frame)
+            switch $0.id {
+            case "invalid": .bounded(.init(x: CGFloat.nan, y: 0, width: 1, height: 1))
+            case "unbounded": .bounded(.infinite)
+            default: .bounded($0.frame)
+            }
         }
         let result = FlowViewportRenderPlan(coverage: coverage, viewport: .init(),
             canvasSize: .init(width: 200, height: 200), preloadMargin: 0, retainedIDs: [])
-        #expect(result.preparedNodeIndices == [0, 1])
-        #expect(result.unknownUnitCount == 1)
-        #expect(result.drawUnits.count == 2)
+        #expect(result.preparedNodeIndices == [0, 1, 2])
+        #expect(result.unknownUnitCount == 2)
+        #expect(result.drawUnits.count == 3)
     }
 
     @Test func moreDistantKnownNodesDoNotExpandPreparedSymbols() {

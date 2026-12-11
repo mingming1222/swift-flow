@@ -53,7 +53,7 @@ struct FlowViewportCoverage {
     }
 
     private static func valid(_ rect: CGRect) -> Bool {
-        rect.origin.x.isFinite && rect.origin.y.isFinite && rect.width.isFinite && rect.height.isFinite
+        !rect.isInfinite && rect.origin.x.isFinite && rect.origin.y.isFinite && rect.width.isFinite && rect.height.isFinite
             && (rect.origin.x + rect.width).isFinite && (rect.origin.y + rect.height).isFinite
     }
 
